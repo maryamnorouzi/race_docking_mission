@@ -13,8 +13,10 @@
   <depend>nav_msgs</depend>
   <depend>tf2_ros</depend>
   <depend>mvp_msgs</depend>
-  <!-- added by maryam: controller enable/disable for kill -->
+  <!-- controller enable/disable for kill -->
   <depend>std_srvs</depend>
+  <!-- race_auv_factorgraph dock pose (DockState) -->
+  <depend>race_auv_msgs</depend>
 
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>launch</exec_depend>
