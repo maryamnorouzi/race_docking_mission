@@ -1,175 +1,316 @@
 /**:
   ros__parameters:
-    odom_frame: "race_auv/odom"
+    # ---------------------------------------------------------------- frames / topics
+    # Plan in the factor graph's drift-corrected frame; mvp_helm converts the
+    # setpoints through TF. Before the station is found odom_graph = odom.
+    # Previous: EKF odom
+    # odom_frame: "race_auv/odom"
+    odom_frame: "race_auv/odom_graph"
     base_frame: "race_auv/base_link"
-    ekf_odom_topic: "/race_auv/odometry/filtered"
-    dock_pose_topic: "/race_station/dock_point/pose"
-    ekf_stale_timeout: 2.0
+    # AUV pose: factor graph odometry (needs factorgraph_eval_sim.launch.py).
+    # Previous: EKF odometry
+    # ekf_odom_topic: "/race_auv/odometry/filtered"
+    ekf_odom_topic: "/race_auv/race_auv_factorgraph/odometry"
+    dock_pose_topic: "/race_station/dock_point/pose"   # raw tag pose (tag seen / lost)
+    ekf_stale_timeout: 2.0                              # s
 
-    # Monitoring only (not used for control in this phase): republishes the
-    # fuser's detection as auv_dock_frame-relative (dock-to-dock, not
-    # dock-to-base_link) on tag_relative_pose_topic.
+    # Station dock point source for DOCK_APPROACH/DOCKING:
+    #   "factorgraph" -- race_auv_factorgraph dock_state (needs TRACKING)
+    #   "apriltag"    -- dock_pose_topic composed with the EKF
+    dock_pose_source: "factorgraph"
+    factorgraph_dock_state_topic: "/race_auv/race_auv_factorgraph/dock_state"
+    factorgraph_frame: "race_auv/odom_graph"
+    factorgraph_dock_point_odom_topic: "dock_point_odom_fg"   # monitoring
+
+    # Monitoring only.
     auv_dock_frame: "race_auv/auv_dock_point"
     tag_relative_pose_topic: "tag_relative_pose"
-    # Monitoring: the station dock point's pose in odom, republished every
-    # detection (see search_mission_node.py's _publish_dock_point_odom()).
     dock_point_odom_topic: "dock_point_odom"
 
-    # EKF yaw-drift correction: once HOLD first confirms, the station's
-    # pose in odom is frozen as a trusted reference; every detection after
-    # that, the AUV's absolute pose is recomputed from that reference (+)
-    # the fresh detection and published here for robot_localization to
-    # fuse as an absolute-yaw correction (yaw only -- see pose1_config in
-    # robot_localization_sim.yaml).
+    # apriltag/EKF path: absolute yaw correction published for robot_localization.
     apriltag_absolute_pose_topic: "apriltag_absolute_pose"
     apriltag_absolute_yaw_covariance: 0.05
 
-    # Phase 1 (search) only. roll/pitch stay 0 throughout -- no pitching
-    # search maneuver in this design, just heave (descend) then yaw (turn).
-    # Staircase descent: leg 0 targets search_first_descend_limit below the
-    # start; leg k>=1 targets search_first_descend_limit +
-    # k*search_descend_step, capped at search_max_depth (default legs:
-    # 1.0, 1.5, 2.0, 2.5, 3.0 m below start). Each leg is descend-then-turn;
-    # no detection at the search_max_depth leg's turn -> ABORT.
-    search_descend_speed: 0.03
-    search_first_descend_limit: 1.0
-    search_descend_step: 0.05
-    search_max_depth: 3.0
-    search_turn_rate_deg_s: 2.0
-    tag_debounce_count: 3
-    tag_detection_gap: 0.3
+    # ---------------------------------------------------------------- search
+    # Staircase: descend leg, then a 360 deg turn. Leg 0 goes
+    # search_first_descend_limit below the start, each next leg
+    # search_descend_step deeper, up to search_max_depth. Nothing found -> KILL.
+    search_descend_speed: 0.03         # m/s
+    # Previous: 1.0
+    # search_first_descend_limit: 1.0
+    search_first_descend_limit: 2.0    # m
+    # Previous: 5 cm legs (~40 turns)
+    # search_descend_step: 0.05
+    search_descend_step: 0.30          # m
+    search_max_depth: 3.0              # m below the start
+    # Previous: 2 deg/s (3 min per turn)
+    # search_turn_rate_deg_s: 2.0
+    search_turn_rate_deg_s: 10.0       # deg/s
+    tag_debounce_count: 3              # detections in a row (apriltag hold_trigger)
+    tag_detection_gap: 0.3             # s, longer gap restarts the count
 
-    # Previous provisional-HOLD-lost-tag creep-back fraction -- replaced by
-    # the reacquire-wobble params below. Kept, not used.
+    # Unused (old HOLD designs, code commented out).
     hold_creep_fraction: 0.1
-
-    # HOLD is the terminal state of the search mission (no automatic
-    # advance into TAG_LOCKED): once tag_debounce_count consecutive
-    # detections confirm it, the AUV just stays at the pose that sees the
-    # tag. If the tag hasn't been seen for hold_lost_timeout seconds,
-    # search for it again nearby: a slow triangle-wave wobble in z
-    # (+-hold_reacquire_z_amplitude at hold_reacquire_z_speed) and yaw
-    # (+-hold_reacquire_yaw_amplitude_deg at hold_reacquire_yaw_rate_deg_s)
-    # around that pose, until the tag reappears.
     hold_lost_timeout: 1.0
     hold_reacquire_z_amplitude: 0.3
     hold_reacquire_z_speed: 0.03
     hold_reacquire_yaw_amplitude_deg: 10.0
     hold_reacquire_yaw_rate_deg_s: 2.0
 
-    # Z1/z2 tracking-error law (see search_mission_node.py's module
-    # docstring / _compute_and_publish_tracking_()). H2 stays a
-    # control-package param. [x, y, z, roll, pitch, yaw].
+    # Z1/z2 tracking-error law gain [x, y, z, roll, pitch, yaw] (monitoring output).
     h1_diag: [1.2, 1.1, 1.5, 1.5, 2.1, 1.2]
 
-    # Phase 2 (DOCK_APPROACH, automatic from HOLD) and phase 3 (DOCKING,
-    # manually triggered on start_docking_topic once hovering -- see
-    # _compute_dock_tracking()). Same law, DOCKING just targets the dock
-    # point itself (z offset 0) instead of the hover point.
-    dock_approach_hover_offset_z: 0.3
-    # z1 = (actual-desired)/dock_z1_divisor while further than
-    # dock_near_threshold away; once closer, z1 = the raw (undivided)
-    # difference instead. dot_p_d always uses dock_velocity_divisor.
-    dock_z1_divisor: 10.0
-    dock_velocity_divisor: 15.0
-    # dock_near_threshold: 0.2
-    dock_approach_pos_tol: 0.01
-    # added by maryam: DOCKING step 2 -- once x and y (AUV dock-point axes)
-    # are each within this, the PID pose setpoint becomes the constant
-    # (frozen) dock point instead of current - raw_diff/docking_z1_divisor.
-    # commented by maryam: x/y sat at 5-8 cm in sim, step 2 never started
-    # docking_near_tol: 0.05
-    docking_near_tol: 0.10  # added by maryam
-    # DOCK_APPROACH-only override for the z axis (DOCKING keeps using
-    # dock_z1_divisor/dock_velocity_divisor uniformly for all axes).
-    dock_approach_z1_z_divisor: 5.0
-    dock_approach_velocity_z_divisor: 10.0
-    # Test-only, temporary -- may be removed later: when true, ignores
-    # every divisor above for DOCK_APPROACH -- z1 = the raw relative pose
-    # itself, dot_p_d = 0 for every axis.
-    dock_approach_test_raw_z1_zero_velocity: false
+    # ---------------------------------------------------------------- HOLD
+    # What ends the search: "factorgraph" (TRACKING) or "apriltag" (debounced tags).
+    hold_trigger: "factorgraph"
+    search_turn_rate_candidate_deg_s: 5.0    # deg/s, turn while gtsam is CANDIDATE
+    search_turn_rate_tag_visible_deg_s: 2.0  # deg/s, turn while a tag is in view, 0 = off
+    search_turn_tag_visible_window: 1.0      # s, "in view" = seen within this
+    # Viewpoint probe: factor graph CANDIDATE + tag in view during a search
+    # turn -> stop turning, z up/down around the current depth (the camera
+    # must move, not only rotate, for the factor graph to confirm the
+    # station). Ends on TRACKING, tag lost, or max time (then turn on).
+    # One probe per turn leg. 0 amplitude = off.
+    candidate_probe_z_amplitude: 0.10        # m
+    candidate_probe_z_speed: 0.03            # m/s
+    candidate_probe_max_time: 30.0           # s
+    candidate_probe_tag_lost: 2.0            # s, no tag this long ends the probe
+    # Still CANDIDATE after a probe (tag in view) -> step forward along the
+    # heading (toward the tags) and probe again; not when the tag is closer
+    # than candidate_min_tag_range. 0 steps = off.
+    candidate_step_distance: 0.3             # m
+    candidate_max_steps: 3                   # per turn leg
+    candidate_min_tag_range: 1.5             # m, raw tag range
+    candidate_step_tol: 0.05                 # m, step reached
+    candidate_step_timeout: 20.0             # s
+    hold_yaw_at_first_detection: true        # HOLD the actual yaw, not the turn setpoint
+    hold_approach_delay: 5.0                 # s in HOLD before the approach
+    auto_start_approach: true                # false = wait for start_approach_topic
+    # Recovery: still no dock pose hold_recover_wait s after HOLD -> yaw sweep
+    # +-hold_recover_amp_deg (pauses while a tag is seen). 0 = off.
+    hold_recover_wait: 20.0            # s
+    hold_recover_amp_deg: 15.0         # deg
+    hold_recover_rate_deg_s: 5.0       # deg/s
+    hold_recover_tag_pause: 0.5        # s
 
-    # DOCKING's own base divisor pair (separate from dock_z1_divisor/
-    # dock_velocity_divisor above, which are DOCK_APPROACH-only). Must be
-    # kept in sync by hand with docking_z1_divisor in
-    # race_docking_control's docking_control.yaml (the integral action
-    # divides by the same value before accumulating).
+    # ---------------------------------------------------------------- pre-approach
+    # HOLD -> straight down (x/y held) -> settle -> DOCK_APPROACH.
+    # The AUV must not be above the station.
+    pre_approach_enabled: false
+    # Previous: 2.0 (station now on the tank floor)
+    # pre_approach_descend: 2.0
+    pre_approach_descend: 0.0          # m below the HOLD depth (used if target depth is 0)
+    pre_approach_target_depth: 3.5     # m below the surface (base_link), tank bed 4.49 m, 0 = off
+    pre_approach_z_speed: 0.1          # m/s
+    # Previous: 0.05 (z never "reached")
+    # pre_approach_z_tol: 0.05
+    pre_approach_z_tol: 0.15           # m
+    pre_approach_settle_time: 5.0      # s
+
+    # ---------------------------------------------------------------- DOCK_APPROACH
+    # Target: dock_approach_hover_offset_z above the station dock point.
+    # Previous: 0.3, then 1.0
+    # dock_approach_hover_offset_z: 0.3
+    # dock_approach_hover_offset_z: 1.0
+    dock_approach_hover_offset_z: 0.6  # m
+    dock_approach_z_first: true        # z first (x/y held), then x/y
+    dock_approach_z_first_tol: 0.05        # m below the hover height
+    dock_approach_z_first_tol_above: 0.20  # m above the hover height
+    # x/y target slides to the hover point at this speed, 0 = jump.
+    # Previous: 0.03
+    # dock_approach_xy_ramp_speed: 0.03
+    dock_approach_xy_ramp_speed: 0.0   # m/s
+    dock_approach_pos_tol: 0.01        # m, "hover point reached"
+    # Divisors: setpoint = current - error / z1 divisor,
+    # desired speed = error / velocity divisor.
+    dock_z1_divisor: 10.0
+    # Previous: 15.0
+    # dock_velocity_divisor: 15.0
+    dock_velocity_divisor: 10.0
+    # dock_near_threshold: 0.2
+    dock_approach_z1_z_divisor: 5.0          # z only, DOCK_APPROACH
+    dock_approach_velocity_z_divisor: 10.0   # z only, DOCK_APPROACH
+    dock_approach_test_raw_z1_zero_velocity: false   # test: no divisors, zero speed
+
+    # Auto DOCK_APPROACH -> DOCKING: inside these tolerances of the hover point
+    # for auto_docking_hold_time. start_docking_topic also works.
+    auto_start_docking: true
+    auto_docking_xy_tol: 0.25          # m, x and y each
+    # Previous: 0.05 (gtsam z jitter kept resetting the timer)
+    # auto_docking_z_tol: 0.05
+    auto_docking_z_tol: 0.10           # m
+    auto_docking_yaw_tol_deg: 5.0      # deg
+    auto_docking_rp_tol_deg: 5.0       # deg, roll and pitch each
+    auto_docking_hold_time: 60.0       # s
+    auto_docking_grace_time: 2.0       # s outside before the timer resets, 0 = any tick
+
+    # ---------------------------------------------------------------- DOCKING
     docking_z1_divisor: 2.0
     docking_velocity_divisor: 5.0
-
+    # x/y within this -> constant dock point setpoint (step 2).
+    # Previous: 0.05 (step 2 never started)
+    # docking_near_tol: 0.05
+    docking_near_tol: 0.10             # m
+    # Line up docking_lineup_height above the dock point until x/y are within
+    # docking_press_xy_tol, then go down and press docking_z_extra_depth below it.
+    docking_lineup_height: 0.05        # m, 0 = off
+    docking_lineup_z_tol: 0.03         # m
+    docking_press_xy_tol: 0.02         # m
+    docking_z_extra_depth: 0.02        # m, 0 = off
+    # Stuck in DOCKING (e.g. sitting on the tags): for docking_stuck_time the z
+    # error stays above docking_stuck_z_err without shrinking by
+    # docking_stuck_progress, or roll/pitch error above docking_stuck_tilt_deg.
+    # Recovery: back/forward +-docking_unstick_distance along the heading at the
+    # same z target until the z error drops docking_unstick_free_drop (and the
+    # tilt is under the limit), then descend slowly until a tag is seen, hold
+    # docking_unstick_settle, re-center x/y and continue. Not freed after
+    # docking_unstick_cycles back/forward cycles -> RETURN_HOME.
+    docking_stuck_time: 10.0           # s, 0 = off
+    docking_stuck_z_err: 0.15          # m
+    docking_stuck_progress: 0.02       # m
+    docking_stuck_tilt_deg: 8.0        # deg, roll and pitch each
+    docking_unstick_distance: 0.2      # m
+    docking_unstick_tol: 0.05          # m, back/forward leg reached
+    docking_unstick_leg_timeout: 20.0  # s per back/forward leg
+    docking_unstick_free_drop: 0.05    # m
+    docking_unstick_cycles: 3
+    docking_unstick_descent_speed: 0.03  # m/s
+    docking_unstick_settle: 3.0        # s
     start_docking_topic: "start_docking"
     abort_docking_topic: "abort_docking"
-    # HOLD no longer auto-advances into DOCK_APPROACH -- triggered here
-    # instead, same pattern as start_docking_topic.
     start_approach_topic: "start_approach"
-    # Recovers from KILL back into SEARCH_DESCEND.
-    resume_search_topic: "resume_search"
-    # added by maryam: manual emergency stop from any state -> KILL
-    # (helm 'kill' + mvp_control disabled = zero thrust right away).
-    kill_topic: "kill"
+
+    # DOCKED: inside these for docked_hold_time -> docking_accomplished = true.
+    docked_pos_tol: 0.02               # m, x and y
+    docked_z_tol: 0.03                 # m
+    docked_yaw_tol_deg: 3.0            # deg
+    docked_rp_tol_deg: 3.0             # deg, roll and pitch each
+    docked_hold_time: 3.0              # s
+    docked_grace_time: 1.0             # s outside before the count restarts
+    docking_accomplished_topic: "docking_accomplished"
+
+    # ---------------------------------------------------------------- x/y control
+    # mvp_control 'teleop' controls u/v (speed), not x/y position.
+    # One law in every state (odom_graph, then rotated to the body):
+    #   speed = clip(x/y error / divisor, xy_max_speed) + current term.
+    # Divisor: xy_divisor (search, HOLD, PRE_APPROACH_DESCEND,
+    # SEARCH_WHILE_APPROACHING, RETURN_HOME), dock_velocity_divisor
+    # (DOCK_APPROACH), docking_velocity_divisor (DOCKING).
+    # x/y target = where the AUV is when the state starts.
+    xy_divisor: 5.0                    # s
+    # Previous search/HOLD law: speed = xy_hold_gain*e + xy_hold_ki*int(e).
+    xy_hold_gain: 0.2                  # 1/s, unused now
+    # Previous: 0.02
+    # xy_hold_ki: 0.02
+    xy_hold_ki: 0.0                    # 1/s^2, unused now
+    # Previous: 0.1 (saturated against the current), 0.3
+    # xy_max_speed: 0.1
+    # xy_max_speed: 0.3
+    xy_max_speed: 0.2                  # m/s, every state
+    # DOCK_APPROACH/DOCKING x/y position integral, off (replaced by the current term).
+    # Previous: 0.005 (swung +-0.5 m), 0.0 (stalled), 0.005 (overshoot)
+    # dock_xy_ki: 0.005
+    # dock_xy_ki: 0.0
+    # dock_xy_ki: 0.005
+    dock_xy_ki: 0.0                    # 1/s^2
+    # Previous: 0.3 (integral stayed frozen far away)
+    # dock_xy_i_zone: 0.3
+    dock_xy_i_zone: 0.0                # m, integrate only inside this, 0 = always
+    dock_xy_i_max: 0.15                # m/s
+    # Current term: c += k * (desired - measured x/y speed) * dt, added to the
+    # x/y speed in every state and kept between states. Not learned while
+    # the speed is at xy_max_speed, or in KILL. 0 = off.
+    dock_current_k: 0.3                # 1/s
+    dock_current_max: 0.15             # m/s, per axis
+
+    # ---------------------------------------------------------------- z / attitude
+    # One constant setpoint per phase (not a moving carrot), so the integrals work.
+    dock_fixed_z: true
+    dock_approach_fixed_rpy: true
+    docking_fixed_rpy: true
+    # Roll/pitch/yaw setpoints move at most this fast, every state. 0 = off.
+    rpy_rate_max_deg_s: 15.0           # deg/s
+    # Guidance-side integrals: setpoint = target + ki * int(target - actual),
+    # every state (mvp_control's own integral restarts with each new setpoint).
+    # Carried across states (buoyancy / trim / thruster yaw torque), reset at
+    # start / resume_search. An axis pauses while its target moves faster
+    # than int_pause_*. 0 = off.
+    dock_z_ki: 0.05                    # 1/s
+    dock_z_i_max: 0.4                  # m
+    # Previous: 0.1 (integral never started)
+    # dock_z_i_zone: 0.1
+    dock_z_i_zone: 0.35                # m, z integral only inside this
+    dock_pitch_ki: 0.1                 # 1/s
+    dock_pitch_i_max_deg: 10.0         # deg
+    dock_yaw_ki: 0.1                   # 1/s
+    # Previous: 10 (yaw drifted ~60 deg during descents)
+    # dock_yaw_i_max_deg: 10.0
+    dock_yaw_i_max_deg: 45.0           # deg
+    dock_roll_ki: 0.1                  # 1/s
+    dock_roll_i_max_deg: 10.0          # deg
+    int_pause_z_rate: 0.01             # m/s
+    int_pause_rpy_rate_deg_s: 1.0      # deg/s
+
+    # Frame mvp_control controls; setpoints are converted to it here.
+    control_child_frame: "race_auv/cg_link"
+    # Target only updates when it moves more than this, 0 = every tick.
+    # Previous: 0.03 / 2.0
+    # pid_target_pos_tol: 0.03
+    # pid_target_ang_tol_deg: 2.0
+    pid_target_pos_tol: 0.0
+    pid_target_ang_tol_deg: 0.0
+
+    # ---------------------------------------------------------------- recovery / safety
+    # SEARCH_WHILE_APPROACHING. Trigger: factorgraph -- the factor graph loses
+    # the station (leaves TRACKING) in DOCK_APPROACH/DOCKING; apriltag -- no
+    # tag for dock_approach_tag_lost_timeout s in DOCK_APPROACH.
+    # Turn, then step/turn down to max_depth_delta below the entry depth, back
+    # to the entry depth, step/turn up to max_depth_delta above it.
+    # Found: TRACKING -> HOLD (apriltag: tag -> DOCK_APPROACH).
+    # Nothing found -> RETURN_HOME.
+    # Previous: tag timeout in both modes, cap -> KILL, down only.
+    dock_approach_tag_lost_timeout: 180.0      # s, apriltag mode only
+    search_while_approaching_descend_step: 0.10    # m
+    search_while_approaching_max_depth_delta: 1.0  # m
+
+    resume_search_topic: "resume_search"       # KILL / RETURN_HOME (arrived) -> search
+    kill_topic: "kill"                         # any state -> KILL (zero thrust)
     controller_enable_service: "/race_auv/controller/set"
 
-    # added by maryam: RETURN_HOME (manual, any state except KILL). Rises
-    # to the start depth first, then moves horizontally + turns to the
-    # start x/y/yaw (saved at startup / resume_search), then holds there.
+    # RETURN_HOME: rise to the start depth, then go to the start x/y/yaw.
     return_home_topic: "return_home"
     return_home_speed: 0.05            # m/s, horizontal
     return_home_z_speed: 0.03          # m/s, rise
-    return_home_yaw_rate_deg_s: 2.0    # deg/s
-    return_home_tol: 0.05              # m, "home reached"
-    return_home_xy_gain: 0.2           # 1/s, x/y pull (PID path controls u/v, not x/y)
+    # Previous: 2.0 (too slow)
+    # return_home_yaw_rate_deg_s: 2.0
+    return_home_yaw_rate_deg_s: 15.0   # deg/s
+    # "Home reached": x/y each within return_home_tol (AUV axes), z, roll/pitch
+    # (target 0) and yaw inside these for return_home_hold_time ->
+    # returned_home = true, keeps holding. resume_search works from there.
+    return_home_tol: 0.05              # m, x and y
+    return_home_z_tol: 0.10            # m
+    return_home_yaw_tol_deg: 3.0       # deg
+    return_home_rp_tol_deg: 3.0        # deg, roll and pitch each
+    return_home_hold_time: 3.0         # s
+    return_home_grace_time: 1.0        # s outside before the count restarts
+    returned_home_topic: "returned_home"
+    return_home_xy_gain: 0.2           # 1/s, unused now (shared x/y law)
 
-    # added by maryam: PID-path x/y hold against currents (helm 'teleop'
-    # controls u/v, not x/y). Search states/HOLD: desired x/y velocity =
-    # xy_hold_gain*e + xy_hold_ki*int(e) toward the held x/y, capped at
-    # xy_max_speed. DOCK_APPROACH/DOCKING: dock_xy_ki*int(e) added to the
-    # existing velocity setpoint. Integral contribution limited to xy_max_speed.
-    xy_hold_gain: 0.2                  # 1/s
-    xy_hold_ki: 0.02                   # 1/s^2
-    # commented by maryam: saturated at 0.1 against a 7 cm/s sim current
-    # xy_max_speed: 0.1                  # m/s
-    xy_max_speed: 0.3                  # m/s, added by maryam
-    dock_xy_ki: 0.02                   # 1/s^2
+    # Depth limits for every setpoint (base_link).
+    # Surface: never shallower than max(start depth, min_depth).
+    min_depth: 0.2                     # m below the surface
+    # Bottom: never closer than min_altitude to the bottom (DVL altitude), in
+    # search, HOLD, PRE_APPROACH_DESCEND, SEARCH_WHILE_APPROACHING, RETURN_HOME
+    # (not near the dock: the DVL sees the station). No altitude for
+    # altitude_timeout s -> max_depth_from_start only. 0 = off.
+    # Real vehicle: set altitude_topic to the Nortek altimeter (PointStamped).
+    altitude_topic: "/race_auv/dvl/altitude"
+    min_altitude: 0.6                  # m
+    altitude_timeout: 2.0              # s
+    # Safety limits from the mission start, <= 0 = off.
+    max_depth_from_start: 5.0          # m, no setpoint deeper
+    max_depth_kill_margin: 0.2         # m past that (actual depth) -> KILL
+    docking_timeout: 3600.0            # s -> KILL if not docked
+    mission_timeout: 10800.0           # s -> KILL
 
-    # added by maryam: mission-wide safety limits, timed from the mission
-    # start (first arm, not reset by resume_search). <= 0 disables.
-    max_depth_from_start: 5.0          # m below the start depth -- no setpoint deeper
-    max_depth_kill_margin: 0.2         # m past that limit (actual depth) -> KILL
-    docking_timeout: 3600.0            # s -> KILL if docking not accomplished
-    mission_timeout: 10800.0           # s -> KILL in any state
-
-    # added by maryam: docking accomplished -> DOCKED (keeps holding at the
-    # dock) once, in DOCKING step 2, x/y/z are each within docked_pos_tol and
-    # yaw within docked_yaw_tol_deg for docked_hold_time. Publishes a latched
-    # std_msgs/Bool true on docking_accomplished_topic and stops docking_timeout.
-    docked_pos_tol: 0.02               # m
-    docked_yaw_tol_deg: 3.0            # deg
-    docked_hold_time: 3.0              # s
-    docking_accomplished_topic: "docking_accomplished"
-
-    # PID path: the frame mvp_control controls (its "current" pose is
-    # this frame in world_ned). The PID setpoint is converted from
-    # base_link to this frame here, because mvp_helm only applies the
-    # odom -> world_ned transform to the setpoint's pose.
-    control_child_frame: "race_auv/cg_link"
-    # PID path, DOCK_APPROACH/DOCKING: the published target only updates
-    # when the dock estimate moves more than this -- mvp_control resets an
-    # axis's integral whenever its setpoint changes.
-    # commented by maryam: hold no longer needed (mvp_control integral fix);
-    # 0 = target updates every tick (original behaviour).
-    # pid_target_pos_tol: 0.03
-    # pid_target_ang_tol_deg: 2.0
-    pid_target_pos_tol: 0.0       # added by maryam
-    pid_target_ang_tol_deg: 0.0   # added by maryam
-
-    # SEARCH_WHILE_APPROACHING: if the tag hasn't been seen for this many
-    # seconds during DOCK_APPROACH, switch into a recovery search -- the
-    # exact same staircase logic as the original search, just a smaller
-    # step and a cap measured from wherever this recovery started (not
-    # search_start_z). Tag found -> back to DOCK_APPROACH; cap reached
-    # with nothing found -> KILL.
-    dock_approach_tag_lost_timeout: 180.0
-    search_while_approaching_descend_step: 0.10
-    search_while_approaching_max_depth_delta: 1.0
-
-    publish_rate: 20.0
+    publish_rate: 20.0                 # Hz
